@@ -37,6 +37,34 @@ redirectUrl: ''
 
 custom404Html: '<h1>404 - Build Not Found</h1><p>The build could not be found</p>'
 
+# Hosting: long-lived environments (production, staging) served through the
+# same proxy. A host under hostingDomain (client-site.probo.sh) is an
+# environment's own host. With buildDomains set too, any host outside them is
+# a customer's custom domain. Hosted hosts are looked up by host
+# (POST /container/proxy?host=...); the coordinator finds the environment and
+# the build it serves, on the hosting container manager. They skip the
+# maintenance gate and the rate limit, keep the visitor's Host header, and use
+# the environment's password, not the build's. Leave hostingDomain empty to
+# route every host as a build, as before.
+hostingDomain: ''
+
+# The domains preview builds are served under (e.g. probo.build), as a list or
+# a comma-separated string (BUILD_DOMAINS=probo.build,probo.ci). Custom domains
+# only route once this is set: it's how a custom domain is told from a build.
+buildDomains: []
+
+# How long a hosted site's lookup is reused, in any unit. A deploy switches the
+# environment to a new container, and the hosting container manager keeps the
+# old one answering for 30s, so keep this well under that. Defaults to 10s.
+hostedCacheMaxAge: 10s
+
+# What a hosted site's visitors see while its container isn't answering yet.
+# hostedActivatingMessage: 'This site is starting up and will be back in a moment.'
+# hostedActivatingTitle: 'Starting up'
+
+# Shown, with the coordinator's reason, for a host with no site behind it.
+hostedNotFoundHtml: '<h1>Site not found</h1>'
+
 # Health check: probe the container before routing any request to it. If the
 # container is not answering yet, browsers get an auto-refreshing "activating"
 # screen and everything else a 503, instead of a proxy error. Concurrent

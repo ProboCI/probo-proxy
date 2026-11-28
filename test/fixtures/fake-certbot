@@ -1,0 +1,29 @@
+#!/usr/bin/env node
+'use strict';
+
+// Stands in for certbot in test/cert-agent.js. `certonly ... --cert-name <h>`
+// copies FAKE_PEM_DIR's cert into FAKE_LIVE_DIR/<h>/; `delete --cert-name <h>`
+// removes it. Every call is appended to FAKE_CALLS. FAKE_CERTBOT_FAIL=1 fails.
+const fs = require('fs');
+const path = require('path');
+
+const args = process.argv.slice(2);
+fs.appendFileSync(process.env.FAKE_CALLS, JSON.stringify(args) + '\n');
+if (process.env.FAKE_CERTBOT_FAIL === '1') {
+  console.error('Some challenges have failed.');
+  process.exit(1);
+}
+const name = args[args.indexOf('--cert-name') + 1];
+const live = path.join(process.env.FAKE_LIVE_DIR, name);
+if (args[0] === 'certonly') {
+  fs.mkdirSync(live, {recursive: true});
+  fs.copyFileSync(path.join(process.env.FAKE_PEM_DIR, 'cert.pem'), path.join(live, 'fullchain.pem'));
+  fs.copyFileSync(path.join(process.env.FAKE_PEM_DIR, 'key.pem'), path.join(live, 'privkey.pem'));
+}
+else if (args[0] === 'delete') {
+  if (!fs.existsSync(live)) {
+    console.error(`No certificate found with name ${name}`);
+    process.exit(1);
+  }
+  fs.rmSync(live, {recursive: true, force: true});
+}

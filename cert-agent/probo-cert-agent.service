@@ -1,0 +1,20 @@
+# systemd unit for the Probo cert agent. Copy to
+# /etc/systemd/system/probo-cert-agent.service, put the settings in
+# /etc/probo/cert-agent.env (see README.md), then:
+#   systemctl daemon-reload && systemctl enable --now probo-cert-agent
+[Unit]
+Description=Probo cert agent (Let's Encrypt certificates for hosted sites' custom domains)
+After=network-online.target nginx.service
+Wants=network-online.target
+
+[Service]
+# certbot and `nginx -s reload` need root.
+User=root
+EnvironmentFile=/etc/probo/cert-agent.env
+# CHANGE: where this directory lives on the nginx host.
+ExecStart=/usr/bin/node /opt/probo-cert-agent/index.js
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
