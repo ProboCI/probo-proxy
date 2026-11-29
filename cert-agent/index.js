@@ -50,6 +50,10 @@ function settings(env) {
     webroot: env.ACME_WEBROOT || '/var/www/acme',
     liveDir: env.LETSENCRYPT_LIVE || '/etc/letsencrypt/live',
     certsDir: env.CERTS_DIR || '/etc/nginx/certs',
+    // The group nginx's worker processes run as (the `user` line in
+    // nginx.conf): www-data on Debian and Ubuntu, nginx with nginx.org's
+    // packages. A name or a numeric id. See installCertificate().
+    certsGroup: env.CERTS_GROUP || 'www-data',
     email: env.ACME_EMAIL || '',
     // Let's Encrypt's staging CA: untrusted certificates, generous rate limits.
     staging: truthy(env.ACME_STAGING),
@@ -94,11 +98,22 @@ function run(command, args, timeoutMs) {
   });
 }
 
+// certbot lineages the agent owns are named probo-<host>. The nginx host's
+// certbot often manages other sites' certificates too, usually named after
+// their first domain. Under the bare host name, a request would replace such
+// a lineage (dropping its other names, such as www) and a delete would remove
+// it. deploy-hook.sh relies on the prefix as well.
+const LINEAGE_PREFIX = 'probo-';
+
+function certName(host) {
+  return LINEAGE_PREFIX + host;
+}
+
 function certPaths(config, host) {
   return {
     crt: path.join(config.certsDir, `${host}.crt`),
     key: path.join(config.certsDir, `${host}.key`),
-    live: path.join(config.liveDir, host),
+    live: path.join(config.liveDir, certName(host)),
   };
 }
 
@@ -107,12 +122,68 @@ function expiresAt(crtPath) {
   return new Date(new crypto.X509Certificate(pem).validTo).toISOString();
 }
 
+/**
+ * Whether a lineage holds a certificate from Let's Encrypt's staging CA,
+ * whose intermediates are named "(STAGING) ..." (earlier, "Fake LE ...").
+ *
+ * @param {string} pemPath - the lineage's fullchain.pem
+ * @return {boolean} false when there's no certificate there
+ */
+function isTestCertificate(pemPath) {
+  try {
+    return /\(STAGING\)|Fake LE/i.test(new crypto.X509Certificate(fs.readFileSync(pemPath)).issuer);
+  }
+  catch (err) {
+    return false;
+  }
+}
+
+/**
+ * A group's id, from a number or a name in /etc/group.
+ *
+ * @param {string} group - CERTS_GROUP
+ * @param {string} [groupFile] - tests pass their own
+ * @return {number} the gid
+ */
+function groupId(group, groupFile) {
+  if (/^\d+$/.test(String(group))) {
+    return Number(group);
+  }
+  const line = fs.readFileSync(groupFile || '/etc/group', 'utf8').split('\n')
+    .find(entry => entry.split(':')[0] === group);
+  if (!line) {
+    throw new Error(`There's no group ${group} for nginx to read keys as. Set CERTS_GROUP to the group of nginx.conf's user.`);
+  }
+  return Number(line.split(':')[2]);
+}
+
 // Written beside the target and renamed over it, so nginx never reads half a file.
-function installFile(from, to, mode) {
+function installFile(from, to, mode, gid) {
   const tmp = `${to}.tmp-${process.pid}`;
   fs.copyFileSync(from, tmp);
+  if (typeof gid === 'number') {
+    fs.chownSync(tmp, -1, gid);
+  }
   fs.chmodSync(tmp, mode);
   fs.renameSync(tmp, to);
+}
+
+/**
+ * Installs a lineage's certificate and key where the nginx config finds them.
+ * Its server block names them with a variable ($ssl_server_name), so nginx
+ * reads them during each handshake, in its worker processes rather than the
+ * root master. The key is therefore readable by the workers' group (0640);
+ * a root-only key fails every handshake with "Permission denied" in nginx's
+ * error log.
+ *
+ * @param {object} config - settings()
+ * @param {object} paths - certPaths()
+ */
+function installCertificate(config, paths) {
+  const gid = groupId(config.certsGroup);
+  fs.mkdirSync(config.certsDir, {recursive: true});
+  installFile(path.join(paths.live, 'fullchain.pem'), paths.crt, 0o644);
+  installFile(path.join(paths.live, 'privkey.pem'), paths.key, 0o640, gid);
 }
 
 function createAgent(config) {
@@ -132,19 +203,21 @@ function createAgent(config) {
 
   function issue(host) {
     return serially(() => {
-      const args = ['certonly', '--webroot', '-w', config.webroot, '-d', host, '--cert-name', host,
-        '--non-interactive', '--agree-tos', '--keep-until-expiring'];
+      const paths = certPaths(config, host);
+      // A still-valid certificate is kept (a retry costs no rate limit),
+      // except a staging one once staging is off: certbot would keep that
+      // too, and the domain would go on serving an untrusted certificate.
+      const replaceTestCert = !config.staging && isTestCertificate(path.join(paths.live, 'fullchain.pem'));
+      const args = ['certonly', '--webroot', '-w', config.webroot, '-d', host, '--cert-name', certName(host),
+        '--non-interactive', '--agree-tos', replaceTestCert ? '--force-renewal' : '--keep-until-expiring'];
       args.push(...(config.email ? ['-m', config.email] : ['--register-unsafely-without-email']));
       if (config.staging) {
         args.push('--test-cert');
       }
       args.push(...config.certbotArgs);
-      const paths = certPaths(config, host);
       return run(config.certbot, args, config.timeoutMs)
         .then(() => {
-          fs.mkdirSync(config.certsDir, {recursive: true});
-          installFile(path.join(paths.live, 'fullchain.pem'), paths.crt, 0o644);
-          installFile(path.join(paths.live, 'privkey.pem'), paths.key, 0o600);
+          installCertificate(config, paths);
           return reloadNginx();
         })
         .then(() => ({host, expiresAt: expiresAt(paths.crt)}));
@@ -160,7 +233,7 @@ function createAgent(config) {
     return serially(() => {
       const paths = certPaths(config, host);
       const installed = fs.existsSync(paths.crt) || fs.existsSync(paths.key);
-      return run(config.certbot, ['delete', '--cert-name', host, '--non-interactive', ...config.certbotArgs], config.timeoutMs)
+      return run(config.certbot, ['delete', '--cert-name', certName(host), '--non-interactive', ...config.certbotArgs], config.timeoutMs)
         // certbot has no certificate by that name: fine if we had files.
         .then(() => true, () => installed)
         .then(known => {
@@ -229,7 +302,7 @@ function createServer(config, log) {
         },
         err => {
           log('error', 'Certificate not issued', {host, error: err.message, output: err.output});
-          send(res, 502, {error: `certbot couldn't issue a certificate for ${host}: ${err.message}`});
+          send(res, 502, {error: `No certificate was issued and installed for ${host}: ${err.message}`});
         }
       );
     });
@@ -279,10 +352,17 @@ function createServer(config, log) {
   });
 }
 
-module.exports = {createServer, settings, validHost};
+module.exports = {createServer, settings, validHost, groupId};
 
 if (require.main === module) {
   const config = settings();
+  try {
+    groupId(config.certsGroup);
+  }
+  catch (err) {
+    // Issuing would fail at the install; say so now rather than at the first domain.
+    console.log(JSON.stringify({level: 'error', message: err.message}));
+  }
   if (config.token) {
     createServer(config).listen(config.port, config.host, () => {
       console.log(JSON.stringify({level: 'info', message: `Cert agent listening on ${config.host}:${config.port}`, staging: config.staging}));

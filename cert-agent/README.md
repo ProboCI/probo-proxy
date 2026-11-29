@@ -21,6 +21,13 @@ When the domain or its environment is removed, the coordinator calls
 It's one file with no dependencies (Node 18+), so copy this directory to the
 nginx host on its own.
 
+The nginx host's certbot can keep managing other sites' certificates. The
+agent names its certbot lineages `probo-<host>` and only ever requests,
+deletes or (in the deploy hook) copies those, so a lineage named after a
+domain, such as certbot's default `example.com`, is never touched. A domain
+that already has its own `server_name` block on this nginx is served by that
+block, challenges included, so test with a name this nginx doesn't serve yet.
+
 ## Install
 
 On the nginx host, as root:
@@ -78,9 +85,10 @@ expects it, and certbot renews it like any other.
 | `CERT_AGENT_TOKEN` | required | Bearer token the coordinator sends |
 | `CERT_AGENT_HOST` / `CERT_AGENT_PORT` | `127.0.0.1` / `3061` | Where it listens |
 | `ACME_EMAIL` | none | Let's Encrypt account email |
-| `ACME_STAGING` | off | Use Let's Encrypt's staging CA |
+| `ACME_STAGING` | off | Use Let's Encrypt's staging CA. Once it's off, a domain still holding a staging certificate gets a real one the next time it's requested (`--force-renewal`); certbot would otherwise keep the valid test certificate |
 | `ACME_WEBROOT` | `/var/www/acme` | Where nginx serves challenges from |
 | `CERTS_DIR` | `/etc/nginx/certs` | Where nginx reads `<host>.crt` and `.key` |
+| `CERTS_GROUP` | `www-data` | The group of nginx.conf's `user` (`nginx` with nginx.org's packages). Keys are installed `0640` to it: the server block names certificates with a variable, so nginx's workers read them during handshakes. `deploy-hook.sh` reads the same variable, so set it in certbot's environment too if it isn't `www-data` |
 | `LETSENCRYPT_LIVE` | `/etc/letsencrypt/live` | certbot's live directory |
 | `CERTBOT` / `CERTBOT_ARGS` | `certbot` / none | The certbot command, plus extra arguments |
 | `NGINX_RELOAD` | `nginx -s reload` | How to reload nginx |
