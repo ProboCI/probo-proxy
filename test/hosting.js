@@ -237,8 +237,10 @@ describe('hosting', function() {
         buildConfig: {sites: {default: 'preview.example.com'}},
         hosted: true,
       };
+      // Named, so the container's log collector leaves it out of the Logs tab.
       var probe = nock('https://localhost:40010')
         .matchHeader('host', 'client-site.probo.sh')
+        .matchHeader('user-agent', 'Probo-Healthcheck/1')
         .get('/healthcheck')
         .reply(200, 'OK');
       var healthy = yield new Promise(function(resolve) {
